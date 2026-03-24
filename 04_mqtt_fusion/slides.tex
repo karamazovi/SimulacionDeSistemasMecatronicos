@@ -1,0 +1,214 @@
+\documentclass[aspectratio=169]{beamer}
+\usetheme{Madrid}
+\usecolortheme{seahorse}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[spanish]{babel}
+\usepackage{amsmath}
+\usepackage{listings}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+
+\lstset{
+  language=Python,
+  basicstyle=\ttfamily\footnotesize,
+  keywordstyle=\color{blue}\bfseries,
+  commentstyle=\color{gray},
+  stringstyle=\color{orange!80!black},
+  showstringspaces=false,
+  frame=single,
+  breaklines=true,
+  numbers=left,
+  numberstyle=\tiny\color{gray},
+}
+
+\title{Ejemplo 04 -- MQTT + Fusion 360}
+\subtitle{Mover una junta con un mensaje de red}
+\author{Clase -- Hora 4}
+\date{\today}
+
+\begin{document}
+
+\begin{frame}
+  \titlepage
+\end{frame}
+
+\begin{frame}{Objetivos de la sesión}
+\begin{itemize}
+  \item Conectar MQTT con la API de Fusion 360.
+  \item Entender por qué se necesita un hilo separado para MQTT.
+  \item Mover \texttt{JointBase} enviando un JSON desde Python.
+  \item Comprender el formato de mensaje \texttt{\{"angulo": 45.0\}}.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Problema que resolvemos hoy}
+\begin{block}{Situación}
+  Fusion 360 corre en el hilo principal del sistema operativo. Las operaciones de red (MQTT) son bloqueantes. Si las ponemos en el mismo hilo, Fusion se congela.
+\end{block}
+\vspace{0.5em}
+\begin{itemize}
+  \item \textbf{Solución}: MQTT corre en un \textbf{hilo separado} (\texttt{threading}).
+  \item Los mensajes llegan al hilo MQTT y Fusion los aplica en su hilo principal.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Arquitectura del ejemplo 04}
+\centering
+\begin{tikzpicture}[node distance=1.6cm, >=Latex]
+  \node[draw, rounded corners, fill=orange!15, minimum width=3cm] (test) {\texttt{test\_enviar.py}};
+  \node[draw, rounded corners, fill=blue!10, minimum width=2.8cm, right=2.5cm of test] (broker) {Broker MQTT};
+  \node[draw, rounded corners, fill=teal!15, minimum width=3.2cm, right=2.5cm of broker] (hilo) {Hilo MQTT\\(daemon)};
+  \node[draw, rounded corners, fill=green!15, minimum width=3cm, below=1.4cm of hilo] (fusion) {Hilo Fusion\\(principal)};
+
+  \draw[->] (test) -- node[above]{\small JSON} (broker);
+  \draw[->] (broker) -- node[above]{\small on\_message} (hilo);
+  \draw[->, dashed] (hilo) -- node[right]{\small mover junta} (fusion);
+\end{tikzpicture}
+\vspace{0.3em}
+\small{La flecha punteada representa la llamada directa -- en el ejemplo 04 es segura porque la operación es rápida.}
+\end{frame}
+
+\begin{frame}[fragile]{04\_mqtt\_fusion.py -- Variables globales}
+\begin{lstlisting}
+BROKER = "127.0.0.1"    # direccion del broker
+PUERTO = 1883            # puerto MQTT estandar
+TOPIC  = "clase/junta"  # topic que escuchamos
+JUNTA  = "JointBase"     # nombre exacto en Fusion
+
+_app       = None   # referencia a la aplicacion Fusion
+_corriendo = True   # bandera para detener el hilo
+\end{lstlisting}
+\begin{itemize}
+  \item \texttt{\_app}: se asigna en \texttt{run()} y da acceso a todo Fusion 360.
+  \item \texttt{\_corriendo}: controla el bucle del hilo MQTT -- cuando es \texttt{False} el hilo termina.
+  \item Prefijo \texttt{\_}: convención Python para variables de módulo "privadas".
+\end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{04\_mqtt\_fusion.py -- Función mover\_junta}
+\begin{lstlisting}
+def mover_junta(grados):
+    try:
+        design = _app.activeProduct      # diseño activo en Fusion
+        for j in design.rootComponent.joints:  # iterar juntas
+            if j.name == JUNTA:          # buscar por nombre exacto
+                j.jointMotion.rotationValue = math.radians(grados)
+                _app.activeViewport.refresh()  # actualizar vista
+                print(f"JointBase -> {grados:.1f}")
+                return True
+        print(f"Junta '{JUNTA}' no encontrada")
+        return False
+    except Exception as e:
+        print(f"Error: {e}")
+        return False
+\end{lstlisting}
+\begin{itemize}
+  \item \texttt{activeProduct}: el documento abierto en Fusion.
+  \item \texttt{rotationValue}: acepta \textbf{radianes} -- por eso convertimos con \texttt{math.radians()}.
+  \item \texttt{refresh()}: fuerza que Fusion redibuje la vista.
+\end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{04\_mqtt\_fusion.py -- Hilo MQTT}
+\begin{lstlisting}
+def hilo_mqtt():
+    def al_conectar(client, userdata, flags, rc, props=None):
+        if rc == 0:
+            client.subscribe(TOPIC)    # suscribirse al conectar
+            print(f"MQTT conectado")
+
+    def al_recibir(client, userdata, msg):
+        try:
+            datos  = json.loads(msg.payload.decode()) # parsear JSON
+            angulo = float(datos.get("angulo", 0.0))  # extraer angulo
+            mover_junta(angulo)        # mover la junta
+        except Exception as e:
+            print(f"Mensaje invalido: {e}")
+
+    c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2,
+                    client_id="fusion-ej04")
+    c.on_connect = al_conectar
+    c.on_message = al_recibir
+    c.connect(BROKER, PUERTO)
+    while _corriendo:           # bucle controlado por bandera
+        c.loop(timeout=0.1)     # procesar red 100ms a la vez
+\end{lstlisting}
+\end{frame}
+
+\begin{frame}[fragile]{04\_mqtt\_fusion.py -- run() y stop()}
+\begin{lstlisting}
+def run(context):
+    global _app, _corriendo
+    _app       = adsk.core.Application.get()  # obtener Fusion
+    _corriendo = True
+
+    # Iniciar hilo MQTT sin bloquear Fusion
+    threading.Thread(target=hilo_mqtt, daemon=True).start()
+    print("Ejemplo 04 activo")
+
+    # Mantener el script vivo sin bloquear el hilo principal
+    while _corriendo:
+        adsk.doEvents()     # permite que Fusion procese eventos
+        time.sleep(0.05)    # ceder CPU 50ms
+
+def stop(context):
+    global _corriendo
+    _corriendo = False      # detiene el bucle del hilo MQTT
+    print("Ejemplo 04 detenido.")
+\end{lstlisting}
+\begin{itemize}
+  \item \texttt{daemon=True}: el hilo muere cuando Fusion cierra el script.
+  \item \texttt{adsk.doEvents()}: \textbf{obligatorio} -- permite que Fusion responda a clics y eventos.
+\end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{test\_enviar.py -- Enviar secuencia de ángulos}
+\begin{lstlisting}
+angulos = [0, 30, 60, 90, 45, -30, 0]  # secuencia de objetivos
+
+for angulo in angulos:
+    mensaje = json.dumps({"angulo": angulo})  # convertir a JSON
+    cliente.publish(TOPIC, mensaje)            # publicar
+    print(f"Enviado: {angulo}")
+    time.sleep(2)                              # esperar 2 segundos
+\end{lstlisting}
+\begin{itemize}
+  \item \texttt{json.dumps()}: convierte un diccionario Python a string JSON.
+  \item El formato \texttt{\{"angulo": 45.0\}} es lo que \texttt{al\_recibir} espera.
+  \item \texttt{time.sleep(2)}: da tiempo para que la junta llegue al ángulo antes del siguiente.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Orden de ejecución}
+\begin{enumerate}
+  \item Abrir Fusion 360 con el modelo del brazo.
+  \item Correr el broker: \texttt{streamlit run .../FusionMqttBridge/basic\_dashboard.py}
+  \item Correr el script en Fusion: \textbf{Scripts} $\to$ \texttt{04\_mqtt\_fusion}
+  \item En otra terminal: \texttt{python test\_enviar.py}
+  \item Observar la junta moviéndose en Fusion.
+\end{enumerate}
+\vspace{0.5em}
+\begin{alertblock}{Verificar antes}
+  El nombre de la junta en Fusion debe ser exactamente \texttt{JointBase} (mayúsculas incluidas).
+\end{alertblock}
+\end{frame}
+
+\begin{frame}{Resumen de la sesión}
+\begin{itemize}
+  \item Un script de Fusion puede recibir comandos por red usando MQTT.
+  \item MQTT corre en un \textbf{hilo separado} para no bloquear Fusion.
+  \item Los ángulos se envían en \textbf{grados} (JSON) y se convierten a radianes antes de aplicarlos.
+  \item \texttt{adsk.doEvents()} es indispensable para mantener Fusion responsivo.
+\end{itemize}
+\begin{block}{Próxima sesión}
+  Crear un dashboard visual con Streamlit para enviar los comandos desde un navegador.
+\end{block}
+\end{frame}
+
+\begin{frame}
+\centering
+\Huge Preguntas
+\end{frame}
+
+\end{document}

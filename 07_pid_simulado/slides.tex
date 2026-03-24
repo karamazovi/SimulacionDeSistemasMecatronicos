@@ -1,0 +1,229 @@
+\documentclass[aspectratio=169]{beamer}
+\usetheme{Madrid}
+\usecolortheme{spruce}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[spanish]{babel}
+\usepackage{amsmath}
+\usepackage{listings}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+
+\lstset{
+  language=Python,
+  basicstyle=\ttfamily\footnotesize,
+  keywordstyle=\color{blue}\bfseries,
+  commentstyle=\color{gray},
+  stringstyle=\color{orange!80!black},
+  showstringspaces=false,
+  frame=single,
+  breaklines=true,
+  numbers=left,
+  numberstyle=\tiny\color{gray},
+}
+
+\title{Ejemplo 07 -- Controlador PID Simulado}
+\subtitle{Matemática del PID en Python puro}
+\author{Clase -- Hora 7}
+\date{\today}
+
+\begin{document}
+
+\begin{frame}
+  \titlepage
+\end{frame}
+
+\begin{frame}{Objetivos de la sesión}
+\begin{itemize}
+  \item Entender la ecuación discreta del PID.
+  \item Implementar un PID en Python desde cero.
+  \item Simular una junta con inercia sin necesitar Fusion.
+  \item Observar convergencia, sobreimpulso y efecto de cada ganancia.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{¿Por qué PID?}
+\begin{block}{Problema de control}
+  La junta está en $0°$ y queremos que llegue a $60°$ de forma suave y rápida, sin pasarse demasiado ni tardar mucho.
+\end{block}
+\vspace{0.5em}
+\begin{itemize}
+  \item Un control simple (mover directo al objetivo) produce saltos bruscos.
+  \item El \textbf{PID} calcula cuánto mover en cada ciclo basándose en el \textbf{error actual, acumulado y su cambio}.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Ecuación del PID discreto}
+\[
+e_k = r_k - y_k \quad \text{(error en el ciclo } k\text{)}
+\]
+\[
+I_k = I_{k-1} + e_k \cdot \Delta t \quad \text{(integral acumulada)}
+\]
+\[
+D_k = \frac{e_k - e_{k-1}}{\Delta t} \quad \text{(derivada del error)}
+\]
+\[
+\boxed{u_k = K_p \cdot e_k + K_i \cdot I_k + K_d \cdot D_k}
+\]
+\begin{itemize}
+  \item $r_k$: referencia (setpoint), $y_k$: medición, $u_k$: salida de control.
+  \item $\Delta t$: tiempo de muestreo (en el código: \texttt{dt = 0.05} s).
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Rol de cada ganancia}
+\begin{center}
+\begin{tabular}{cll}
+\hline
+\textbf{Ganancia} & \textbf{Acción} & \textbf{Efecto al aumentar} \\
+\hline
+$K_p$ & Proporcional & Más rápido, más oscilación \\
+$K_i$ & Integral & Elimina error residual, puede oscilar \\
+$K_d$ & Derivativa & Amortigua, reduce sobreimpulso \\
+\hline
+\end{tabular}
+\end{center}
+\vspace{0.5em}
+\begin{alertblock}{Regla práctica}
+  Ajustar en orden: primero $K_p$, luego $K_d$, finalmente $K_i$.
+\end{alertblock}
+\end{frame}
+
+\begin{frame}[fragile]{pid\_simulado.py -- Clase ControladorPID}
+\begin{lstlisting}
+class ControladorPID:
+    def __init__(self, kp, ki, kd, dt=0.05):
+        self.kp = kp
+        self.ki = ki
+        self.kd = kd
+        self.dt = dt
+        self._integral       = 0.0   # I acumulado
+        self._error_anterior = 0.0   # e_{k-1}
+
+    def calcular(self, setpoint, medicion):
+        error              = setpoint - medicion          # e_k
+        self._integral    += error * self.dt              # I_k
+        derivada           = (error - self._error_anterior) / self.dt  # D_k
+        self._error_anterior = error
+        return (self.kp * error) + (self.ki * self._integral) + \
+               (self.kd * derivada)                       # u_k
+\end{lstlisting}
+\begin{itemize}
+  \item \texttt{\_integral}: acumula el error a lo largo del tiempo.
+  \item \texttt{\_error\_anterior}: necesario para calcular la derivada entre ciclos.
+\end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{pid\_simulado.py -- Clase JuntaSimulada}
+\begin{lstlisting}
+class JuntaSimulada:
+    """Simula una junta con inercia (sistema de primer orden)."""
+    def __init__(self, posicion_inicial=0.0, inercia=0.8):
+        self.posicion = posicion_inicial
+        self.inercia  = inercia   # 0=sin inercia, 1=mucha inercia
+
+    def aplicar(self, salida_pid, dt):
+        # La junta no sigue instantaneamente
+        self.posicion += salida_pid * dt * (1.0 - self.inercia)
+        return self.posicion
+\end{lstlisting}
+\begin{itemize}
+  \item \texttt{inercia=0.8}: la junta solo sigue el $20\%$ de la corrección en cada ciclo.
+  \item Simula la resistencia mecánica real de un sistema físico.
+  \item Sin inercia (\texttt{inercia=0}), la junta saltaría directamente -- poco realista.
+\end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{pid\_simulado.py -- Bucle de simulación}
+\begin{lstlisting}
+for setpoint in SETPOINTS:     # secuencia de objetivos
+    pid.reset()                # limpiar integral y error anterior
+    convergido = 0
+
+    while True:
+        salida   = pid.calcular(setpoint, junta.posicion)  # u_k
+        posicion = junta.aplicar(salida, DT)               # nueva pos
+
+        error = abs(setpoint - posicion)
+
+        if error < 0.5:        # criterio de convergencia
+            convergido += 1
+            if convergido >= 5:   # 5 ciclos consecutivos dentro de tolerancia
+                print(f"Convergido en {pasos * DT:.2f}s")
+                break
+        else:
+            convergido = 0
+
+        time.sleep(DT)         # esperar 50ms (simula tiempo real)
+\end{lstlisting}
+\end{frame}
+
+\begin{frame}{Ejemplo numérico -- Iteración k=0}
+\textbf{Parámetros}: $K_p=3.0$, $K_i=0.5$, $K_d=0.2$, $\Delta t=0.05$~s, setpoint $= 45°$, posición inicial $= 0°$
+\[
+e_0 = 45 - 0 = 45
+\]
+\[
+I_0 = 0 + 45 \times 0.05 = 2.25
+\]
+\[
+D_0 = \frac{45 - 0}{0.05} = 900
+\]
+\[
+u_0 = 3.0(45) + 0.5(2.25) + 0.2(900) = 135 + 1.125 + 180 = 316.1
+\]
+\begin{itemize}
+  \item Con \texttt{inercia=0.7}: $\Delta pos = 316.1 \times 0.05 \times 0.3 \approx 4.7°$
+  \item Nueva posición: $\approx 4.7°$ -- el PID comienza a empujar hacia el objetivo.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Efecto de cambiar ganancias}
+\begin{center}
+\begin{tabular}{lll}
+\hline
+\textbf{Configuración} & \textbf{Comportamiento} & \textbf{Problema} \\
+\hline
+$K_p$ muy alto & Converge rápido & Oscila o diverge \\
+$K_p$ muy bajo & No oscila & Tarda demasiado \\
+$K_i$ alto & Elimina error & Integrator windup \\
+$K_d$ alto & Amortigua bien & Amplifica ruido \\
+\hline
+\end{tabular}
+\end{center}
+\vspace{0.5em}
+\begin{block}{Experimento en clase}
+  Cambiar \texttt{KP, KI, KD} en \texttt{pid\_simulado.py} y observar cómo cambia la barra de progreso en terminal.
+\end{block}
+\end{frame}
+
+\begin{frame}{Cómo correr el ejemplo}
+\texttt{python pid\_simulado.py}
+\vspace{0.5em}
+\begin{itemize}
+  \item \textbf{No requiere} broker ni Fusion 360.
+  \item La barra \texttt{[===|---]} muestra la posición actual y el setpoint.
+  \item El tiempo de convergencia se imprime al llegar al objetivo.
+  \item Modificar \texttt{KP}, \texttt{KI}, \texttt{KD} y \texttt{inercia} para experimentar.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Resumen de la sesión}
+\begin{itemize}
+  \item El PID corrige el error usando tres acciones: proporcional, integral y derivativa.
+  \item La integral acumula error -- necesita resetearse al cambiar de setpoint.
+  \item La derivada reacciona al \textbf{cambio} del error, no al error mismo.
+  \item La inercia hace que el sistema sea más realista y difícil de controlar.
+\end{itemize}
+\begin{block}{Próxima sesión}
+  Conectar este PID a una junta real de Fusion 360 controlada desde un dashboard web.
+\end{block}
+\end{frame}
+
+\begin{frame}
+\centering
+\Huge Preguntas
+\end{frame}
+
+\end{document}

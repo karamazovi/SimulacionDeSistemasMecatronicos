@@ -1,0 +1,233 @@
+\documentclass[aspectratio=169]{beamer}
+\usetheme{Madrid}
+\usecolortheme{beaver}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[spanish]{babel}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{listings}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+
+\lstset{
+  language=Python,
+  basicstyle=\ttfamily\footnotesize,
+  keywordstyle=\color{blue}\bfseries,
+  commentstyle=\color{gray},
+  stringstyle=\color{orange!80!black},
+  showstringspaces=false,
+  frame=single,
+  breaklines=true,
+  numbers=left,
+  numberstyle=\tiny\color{gray},
+}
+
+\title{Ejemplo 03 -- Introducción a MQTT}
+\subtitle{Publicar y suscribir mensajes en Python}
+\author{Clase -- Hora 3}
+\date{\today}
+
+\begin{document}
+
+\begin{frame}
+  \titlepage
+\end{frame}
+
+\begin{frame}{Objetivos de la sesión}
+\begin{itemize}
+  \item Entender qué es MQTT y para qué sirve.
+  \item Comprender el modelo publicador/suscriptor.
+  \item Correr un publicador y un suscriptor en Python.
+  \item Ver mensajes en tiempo real entre dos terminales.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{¿Qué es MQTT?}
+\begin{block}{Definición}
+  MQTT (\textit{Message Queuing Telemetry Transport}) es un protocolo de mensajería ligero diseñado para comunicación entre dispositivos con recursos limitados.
+\end{block}
+\vspace{0.5em}
+\begin{itemize}
+  \item Usado en IoT, robótica, domótica y sistemas industriales.
+  \item Basado en el modelo \textbf{publicador / suscriptor}.
+  \item Requiere un intermediario llamado \textbf{broker}.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Modelo publicador / suscriptor}
+\centering
+\begin{tikzpicture}[node distance=2cm, >=Latex]
+  \node[draw, rounded corners, fill=red!10, minimum width=2.8cm, minimum height=1cm] (pub) {Publicador};
+  \node[draw, rounded corners, fill=blue!10, minimum width=2.8cm, minimum height=1cm, right=3cm of pub] (broker) {Broker MQTT};
+  \node[draw, rounded corners, fill=green!10, minimum width=2.8cm, minimum height=1cm, right=3cm of broker] (sub) {Suscriptor};
+
+  \draw[->] (pub) -- node[above]{\small publica} node[below]{\small \texttt{clase/saludo}} (broker);
+  \draw[->] (broker) -- node[above]{\small entrega} node[below]{\small si suscrito} (sub);
+\end{tikzpicture}
+\vspace{1em}
+\begin{itemize}
+  \item El publicador \textbf{no sabe} quién recibe el mensaje.
+  \item El suscriptor \textbf{no sabe} quién lo envió.
+  \item El broker es el único punto de contacto.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Conceptos clave}
+\begin{itemize}
+  \item \textbf{Topic}: ruta del mensaje, como una carpeta. Ej: \texttt{clase/saludo}, \texttt{robotarm/command}.
+  \item \textbf{Payload}: contenido del mensaje (texto, JSON, bytes).
+  \item \textbf{Broker}: servidor que recibe y distribuye mensajes.
+  \item \textbf{QoS}: calidad de servicio (0=sin garantía, 1=al menos una vez, 2=exactamente una vez).
+  \item \textbf{Cliente}: cualquier programa que se conecta al broker.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Arquitectura del ejemplo 03}
+\centering
+\begin{tikzpicture}[node distance=1.8cm, >=Latex]
+  \node[draw, rounded corners, fill=red!10, minimum width=3cm] (pub) {\texttt{publicar.py}};
+  \node[draw, rounded corners, fill=blue!10, minimum width=3cm, right=3.5cm of pub] (broker) {Broker\\\small(basic\_dashboard)};
+  \node[draw, rounded corners, fill=green!10, minimum width=3cm, right=3.5cm of broker] (sub) {\texttt{suscribir.py}};
+
+  \draw[->] (pub) -- node[above]{\small \texttt{clase/saludo}} (broker);
+  \draw[->] (broker) -- (sub);
+
+  \node[below=0.5cm of pub] {\small Terminal 1};
+  \node[below=0.5cm of broker] {\small Dashboard};
+  \node[below=0.5cm of sub] {\small Terminal 2};
+\end{tikzpicture}
+\end{frame}
+
+\begin{frame}[fragile]{publicar.py -- Líneas 1--10}
+\begin{lstlisting}
+import paho.mqtt.client as mqtt  # libreria MQTT para Python
+import time                       # para pausas entre mensajes
+
+BROKER = "127.0.0.1"  # direccion del broker (local)
+PUERTO = 1883          # puerto estandar de MQTT
+TOPIC  = "clase/saludo"  # topic donde publicaremos
+\end{lstlisting}
+\begin{itemize}
+  \item \texttt{paho-mqtt} es la librería oficial de MQTT para Python.
+  \item \texttt{127.0.0.1} es la máquina local (localhost).
+  \item El puerto \textbf{1883} es el estándar de MQTT sin cifrado.
+  \item El topic es como una \textbf{dirección postal} del mensaje.
+\end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{publicar.py -- Líneas 11--20}
+\begin{lstlisting}
+cliente = mqtt.Client(              # crear cliente MQTT
+    mqtt.CallbackAPIVersion.VERSION2,
+    client_id="publicador"          # nombre unico del cliente
+)
+cliente.connect(BROKER, PUERTO)     # conectar al broker
+cliente.loop_start()               # iniciar hilo de red
+\end{lstlisting}
+\begin{itemize}
+  \item \texttt{CallbackAPIVersion.VERSION2}: versión moderna de paho-mqtt.
+  \item \texttt{client\_id}: identificador único — dos clientes no pueden tener el mismo.
+  \item \texttt{loop\_start()}: inicia un \textbf{hilo en segundo plano} que mantiene la conexión viva.
+\end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{publicar.py -- Bucle principal}
+\begin{lstlisting}
+contador = 1
+try:
+    while True:
+        mensaje = f"Hola desde Python #{contador}"
+        cliente.publish(TOPIC, mensaje)  # enviar mensaje
+        print(f"Enviado: {mensaje}")
+        contador += 1
+        time.sleep(2)        # esperar 2 segundos
+except KeyboardInterrupt:
+    print("\nDetenido.")
+finally:
+    cliente.loop_stop()      # detener hilo de red
+    cliente.disconnect()     # desconectar del broker
+\end{lstlisting}
+\begin{itemize}
+  \item \texttt{publish(topic, payload)}: envía el mensaje.
+  \item \texttt{Ctrl+C} lanza \texttt{KeyboardInterrupt} -- forma limpia de detener.
+  \item \texttt{finally}: se ejecuta \textbf{siempre}, incluso si hay error.
+\end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{suscribir.py -- Callbacks}
+\begin{lstlisting}
+def al_conectar(client, userdata, flags, rc, props=None):
+    if rc == 0:               # rc=0 significa exito
+        print(f"Conectado al broker")
+        client.subscribe(TOPIC)  # suscribirse al topic
+    else:
+        print(f"Error de conexion rc={rc}")
+
+def al_recibir(client, userdata, msg):
+    # msg.topic  = nombre del topic
+    # msg.payload = contenido en bytes
+    print(f"Recibido en '{msg.topic}': {msg.payload.decode()}")
+\end{lstlisting}
+\begin{itemize}
+  \item Los \textbf{callbacks} son funciones que MQTT llama automáticamente.
+  \item \texttt{subscribe()} se llama \textbf{dentro de al\_conectar} para garantizar que el broker nos reconozca primero.
+  \item \texttt{payload.decode()}: convierte bytes a string UTF-8.
+\end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{suscribir.py -- Conexión y loop}
+\begin{lstlisting}
+cliente = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2,
+                      client_id="suscriptor")
+cliente.on_connect = al_conectar  # asignar callback
+cliente.on_message = al_recibir   # asignar callback
+
+try:
+    cliente.connect(BROKER, PUERTO)
+    cliente.loop_forever()  # bloquea y escucha indefinidamente
+except KeyboardInterrupt:
+    print("\nDetenido.")
+finally:
+    cliente.disconnect()
+\end{lstlisting}
+\begin{itemize}
+  \item \texttt{on\_connect} y \texttt{on\_message}: propiedades donde se asignan los callbacks.
+  \item \texttt{loop\_forever()}: bloquea el programa y \textbf{espera mensajes} hasta Ctrl+C.
+  \item Diferencia clave: publicador usa \texttt{loop\_start()} (no bloquea), suscriptor usa \texttt{loop\_forever()} (bloquea).
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Orden de ejecución}
+\begin{enumerate}
+  \item Iniciar el \textbf{broker}: correr \texttt{basic\_dashboard.py} de FusionMqttBridge.
+  \item \textbf{Terminal 1}: \texttt{python suscribir.py} (espera mensajes).
+  \item \textbf{Terminal 2}: \texttt{python publicar.py} (envía mensajes).
+  \item Observar en Terminal 1 cómo llegan los mensajes en tiempo real.
+\end{enumerate}
+\vspace{0.5em}
+\begin{alertblock}{Importante}
+Si el suscriptor se conecta \textbf{después} del publicador, puede perder mensajes ya enviados (QoS=0).
+\end{alertblock}
+\end{frame}
+
+\begin{frame}{Resumen de la sesión}
+\begin{itemize}
+  \item MQTT separa al emisor del receptor a través de un \textbf{broker}.
+  \item Los mensajes se organizan por \textbf{topics}.
+  \item Un cliente puede \textbf{publicar y suscribirse} simultáneamente.
+  \item \texttt{loop\_start()} = no bloqueante (para publicadores activos).
+  \item \texttt{loop\_forever()} = bloqueante (para escuchas pasivas).
+\end{itemize}
+\vspace{0.5em}
+\begin{block}{Próxima sesión}
+  Conectar MQTT con Fusion 360 para mover una junta con un mensaje.
+\end{block}
+\end{frame}
+
+\begin{frame}
+\centering
+\Huge Preguntas
+\end{frame}
+
+\end{document}

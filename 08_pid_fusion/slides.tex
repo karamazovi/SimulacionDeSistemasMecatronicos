@@ -1,0 +1,222 @@
+\documentclass[aspectratio=169]{beamer}
+\usetheme{Madrid}
+\usecolortheme{wolverine}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[spanish]{babel}
+\usepackage{amsmath}
+\usepackage{listings}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+
+\lstset{
+  language=Python,
+  basicstyle=\ttfamily\footnotesize,
+  keywordstyle=\color{blue}\bfseries,
+  commentstyle=\color{gray},
+  stringstyle=\color{orange!80!black},
+  showstringspaces=false,
+  frame=single,
+  breaklines=true,
+  numbers=left,
+  numberstyle=\tiny\color{gray},
+}
+
+\title{Ejemplo 08 -- PID controlando Fusion 360}
+\subtitle{Lazo cerrado desde dashboard web}
+\author{Clase -- Hora 8}
+\date{\today}
+
+\begin{document}
+
+\begin{frame}
+  \titlepage
+\end{frame}
+
+\begin{frame}{Objetivos de la sesión}
+\begin{itemize}
+  \item Integrar el PID de la sesión anterior con Fusion 360.
+  \item Leer la posición actual de la junta como retroalimentación.
+  \item Enviar parámetros PID desde el dashboard en tiempo real.
+  \item Entender el lazo cerrado completo en el sistema real.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Lazo cerrado en Fusion 360}
+\centering
+\begin{tikzpicture}[node distance=1.5cm, >=Latex]
+  \node[draw, rounded corners, fill=yellow!20, minimum width=2.8cm] (dash) {Dashboard\\Streamlit};
+  \node[draw, rounded corners, fill=blue!10, minimum width=2.5cm, right=2.2cm of dash] (broker) {Broker MQTT};
+  \node[draw, rounded corners, fill=orange!15, minimum width=2.5cm, right=2.2cm of broker] (hilo) {Hilo PID\\(daemon)};
+  \node[draw, rounded corners, fill=green!15, minimum width=2.5cm, right=2.2cm of hilo] (fusion) {Junta\\Fusion};
+
+  \draw[->] (dash) -- node[above]{\small Kp,Ki,Kd,SP} (broker);
+  \draw[->] (broker) -- node[above]{\small params} (hilo);
+  \draw[->] (hilo) -- node[above]{\small $u_k$} (fusion);
+
+  \draw[->, bend right=50] (fusion) to node[below]{\small $y_k$ = rotationValue} (hilo);
+\end{tikzpicture}
+\vspace{0.5em}
+\begin{itemize}
+  \item \texttt{rotationValue} de Fusion es la \textbf{medición} $y_k$ del lazo.
+  \item El PID corre en un hilo separado dentro del script de Fusion.
+\end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{08\_pid\_fusion.py -- Clase PID}
+\begin{lstlisting}
+class PID:
+    def __init__(self, kp, ki, kd, setpoint, dt=0.05,
+                 tolerancia=0.01, ciclos=3):
+        self.kp = kp; self.ki = ki; self.kd = kd
+        self.setpoint   = setpoint    # objetivo en radianes
+        self.dt         = dt          # periodo de muestreo
+        self.tolerancia = tolerancia  # banda de convergencia
+        self.ciclos_ok  = ciclos      # ciclos consecutivos OK
+        self._integral  = 0.0
+        self._error_ant = 0.0
+        self.activo     = True
+
+        # Iniciar el hilo automaticamente
+        self._hilo = threading.Thread(target=self._loop, daemon=True)
+        self._hilo.start()
+\end{lstlisting}
+\begin{itemize}
+  \item Cada junta tiene su propia instancia \texttt{PID} con su propio hilo.
+  \item \texttt{daemon=True}: el hilo termina cuando Fusion detiene el script.
+\end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{08\_pid\_fusion.py -- Bucle PID}
+\begin{lstlisting}
+def _loop(self):
+    convergido = 0
+    while self.activo and _corriendo:
+        pos = _leer_junta(self._nombre)  # leer posicion actual
+        if pos is None:
+            time.sleep(self.dt); continue
+
+        error           = self.setpoint - pos      # e_k
+        self._integral += error * self.dt          # I_k
+        derivada        = (error - self._error_ant) / self.dt  # D_k
+        self._error_ant = error
+
+        salida    = (self.kp*error) + (self.ki*self._integral) + \
+                    (self.kd*derivada)
+        nueva_pos = pos + salida * self.dt
+
+        # Enviar al hilo principal de Fusion via CustomEvent
+        _app.fireCustomEvent(EVENT_ID,
+                             json.dumps({self._nombre: nueva_pos}))
+
+        if abs(error) < self.tolerancia:
+            convergido += 1
+            if convergido >= self.ciclos_ok:
+                self.activo = False; break
+        else:
+            convergido = 0
+        time.sleep(self.dt)
+\end{lstlisting}
+\end{frame}
+
+\begin{frame}[fragile]{08\_pid\_fusion.py -- Leer posición actual}
+\begin{lstlisting}
+def _leer_junta(nombre):
+    try:
+        design = _app.activeProduct
+        for j in design.rootComponent.joints:
+            if j.name == nombre:
+                return j.jointMotion.rotationValue  # en radianes
+    except Exception:
+        pass
+    return None
+\end{lstlisting}
+\begin{itemize}
+  \item Esta función es el \textbf{sensor} del lazo cerrado.
+  \item \texttt{rotationValue} retorna la posición actual en \textbf{radianes}.
+  \item Retorna \texttt{None} si la junta no existe -- el bucle PID la omite y espera.
+\end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{08\_pid\_fusion.py -- Recibir comando PID por MQTT}
+\begin{lstlisting}
+if tipo == "pid_command":
+    nombre  = body.get("joint")       # nombre de la junta
+    kp      = float(body.get("kp", 2.0))
+    ki      = float(body.get("ki", 0.1))
+    kd      = float(body.get("kd", 0.05))
+    sp_rad  = math.radians(float(body.get("setpoint", 0.0)))
+    tol_rad = math.radians(float(body.get("tolerance_deg", 0.5)))
+
+    with _pid_lock:
+        if nombre in _pids:
+            _pids[nombre].detener()   # detener PID previo
+        if enabled and nombre:
+            p = PID(kp, ki, kd, sp_rad, tolerancia=tol_rad)
+            p._nombre = nombre
+            _pids[nombre] = p         # registrar nuevo PID
+\end{lstlisting}
+\begin{itemize}
+  \item \texttt{\_pid\_lock}: evita condiciones de carrera al modificar \texttt{\_pids}.
+  \item El setpoint llega en \textbf{grados} desde el dashboard y se convierte a \textbf{radianes}.
+\end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{dashboard.py -- Enviar parámetros PID}
+\begin{lstlisting}
+if st.button("Enviar PID", type="primary"):
+    payload = json.dumps({
+        "type": "pid_command",
+        "body": {
+            "joint":         junta,      # nombre de la junta
+            "kp":            kp,
+            "ki":            ki,
+            "kd":            kd,
+            "setpoint":      setpoint,   # en grados
+            "tolerance_deg": tolerancia,
+            "settle_cycles": int(ciclos),
+            "enabled":       habilitado,
+        }
+    })
+    cliente.publish(TOPIC_PID, payload)
+    st.success(f"PID enviado a {junta}")
+\end{lstlisting}
+\begin{itemize}
+  \item \texttt{TOPIC\_PID = "robotarm/pid"}: topic dedicado para comandos PID.
+  \item El \texttt{setpoint} va en \textbf{grados} -- el script Fusion lo convierte a radianes.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Orden de ejecución}
+\begin{enumerate}
+  \item Iniciar broker: \texttt{streamlit run .../FusionMqttBridge/basic\_dashboard.py}
+  \item Correr \texttt{08\_pid\_fusion} en Fusion 360.
+  \item Abrir el dashboard del ejemplo:\\
+        \texttt{streamlit run .../08\_pid\_fusion/dashboard.py}
+  \item Seleccionar junta, ajustar Kp/Ki/Kd, ingresar setpoint.
+  \item Presionar \textbf{Enviar PID} y observar la junta moviéndose en Fusion.
+\end{enumerate}
+\vspace{0.5em}
+\begin{block}{Experimento recomendado}
+  Usar $K_i=0$, $K_d=0$ y subir $K_p$ gradualmente. Luego agregar $K_d$ para amortiguar.
+\end{block}
+\end{frame}
+
+\begin{frame}{Resumen de la sesión}
+\begin{itemize}
+  \item \texttt{rotationValue} es la medición del lazo -- el PID lo usa como $y_k$.
+  \item Cada junta tiene su propio hilo PID -- pueden correr en paralelo.
+  \item Los parámetros se envían en grados y se convierten a radianes en Fusion.
+  \item \texttt{\_pid\_lock} protege el diccionario de PIDs de accesos concurrentes.
+\end{itemize}
+\begin{block}{Próxima sesión}
+  Sistema completo autosuficiente con broker embebido -- sin dependencias externas.
+\end{block}
+\end{frame}
+
+\begin{frame}
+\centering
+\Huge Preguntas
+\end{frame}
+
+\end{document}

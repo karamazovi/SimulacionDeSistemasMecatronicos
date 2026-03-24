@@ -1,0 +1,218 @@
+\documentclass[aspectratio=169]{beamer}
+\usetheme{Madrid}
+\usecolortheme{orchid}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[spanish]{babel}
+\usepackage{amsmath}
+\usepackage{listings}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+
+\lstset{
+  language=Python,
+  basicstyle=\ttfamily\footnotesize,
+  keywordstyle=\color{blue}\bfseries,
+  commentstyle=\color{gray},
+  stringstyle=\color{orange!80!black},
+  showstringspaces=false,
+  frame=single,
+  breaklines=true,
+  numbers=left,
+  numberstyle=\tiny\color{gray},
+}
+
+\title{Ejemplo 09 -- Sistema Autosuficiente}
+\subtitle{Broker embebido, control directo y PID en un solo dashboard}
+\author{Clase -- Hora 9}
+\date{\today}
+
+\begin{document}
+
+\begin{frame}
+  \titlepage
+\end{frame}
+
+\begin{frame}{Objetivos de la sesión}
+\begin{itemize}
+  \item Entender qué es un broker embebido y para qué sirve.
+  \item Usar el patrón Singleton para iniciar el broker una sola vez.
+  \item Integrar control directo y PID en un mismo dashboard con tabs.
+  \item Lograr un sistema que no requiera ninguna dependencia externa.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{¿Qué es un broker embebido?}
+\begin{block}{Definición}
+  Un broker embebido corre \textbf{dentro del mismo proceso} del dashboard en lugar de ser un servidor externo como Mosquitto.
+\end{block}
+\vspace{0.5em}
+\begin{itemize}
+  \item \textbf{Ventaja}: solo necesitas un comando para levantar todo el sistema.
+  \item \textbf{Librería}: \texttt{amqtt} -- broker MQTT asíncrono escrito en Python.
+  \item \textbf{Restricción}: el broker usa \texttt{asyncio} y necesita su propio hilo y event loop.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Arquitectura del sistema autosuficiente}
+\centering
+\begin{tikzpicture}[node distance=1.4cm, >=Latex]
+  \node[draw, rounded corners, dashed, minimum width=10cm, minimum height=4cm, fill=purple!5] (box) {};
+  \node[above] at (box.north) {\small \texttt{dashboard.py} (un solo proceso)};
+
+  \node[draw, rounded corners, fill=purple!20, minimum width=2.5cm] (broker) at (-3, 0) {Broker amqtt\\(hilo daemon)};
+  \node[draw, rounded corners, fill=blue!15, minimum width=2.5cm] (cliente) at (0.5, 0) {Cliente MQTT\\@cache\_resource};
+  \node[draw, rounded corners, fill=orange!15, minimum width=2.5cm] (ui) at (4, 0) {UI Streamlit\\tabs};
+
+  \draw[->] (broker) -- (cliente);
+  \draw[->] (ui) -- node[above]{\small publica} (cliente);
+
+  \node[draw, rounded corners, fill=green!15, minimum width=3cm, below=2cm of cliente] (fusion) {Script Fusion\\09\_fusion\_bridge};
+  \draw[->] (broker) -- node[right]{\small mensajes} (fusion);
+\end{tikzpicture}
+\end{frame}
+
+\begin{frame}[fragile]{dashboard.py -- BrokerEmbebido (Singleton)}
+\begin{lstlisting}
+class BrokerEmbebido:
+    _inst = None           # unica instancia de la clase
+    _lock = threading.Lock()
+
+    def __new__(cls):
+        with cls._lock:    # thread-safe
+            if cls._inst is None:          # crear solo si no existe
+                cls._inst = super().__new__(cls)
+                cls._inst._corriendo = False
+        return cls._inst   # siempre retorna la misma instancia
+\end{lstlisting}
+\begin{itemize}
+  \item \textbf{Singleton}: patrón de diseño que garantiza \textbf{una sola instancia} de una clase.
+  \item \texttt{\_inst}: variable de clase (compartida por todas las instancias).
+  \item \texttt{\_lock}: evita que dos hilos creen el broker simultáneamente.
+\end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{dashboard.py -- Iniciar el broker}
+\begin{lstlisting}
+def iniciar(self):
+    if self._corriendo or not _BROKER_OK:  # ya corre o no disponible
+        return self._corriendo
+    listo = threading.Event()  # sincronizacion entre hilos
+
+    def run():
+        loop = asyncio.new_event_loop()    # event loop propio
+        asyncio.set_event_loop(loop)
+
+        async def main():
+            b = _AmqttBroker(_CONFIG_BROKER)
+            await b.start()
+            self._corriendo = True
+            listo.set()        # avisar que el broker ya inicio
+            while self._corriendo:
+                await asyncio.sleep(0.5)
+            await b.shutdown()
+        try:
+            loop.run_until_complete(main())
+        except Exception as e:
+            print(f"Error broker: {e}"); listo.set()
+        finally:
+            loop.close()
+
+    threading.Thread(target=run, daemon=True).start()
+    listo.wait(timeout=5)      # esperar maximo 5 segundos
+    return self._corriendo
+\end{lstlisting}
+\end{frame>
+
+\begin{frame}[fragile]{¿Por qué asyncio en un hilo separado?}
+\begin{itemize}
+  \item \texttt{amqtt} está basado en \texttt{asyncio} -- necesita un \textbf{event loop} para funcionar.
+  \item Streamlit ya tiene su propio event loop en el hilo principal.
+  \item Si intentamos correr amqtt en el hilo principal, chocan los dos loops.
+\end{itemize}
+\vspace{0.5em}
+\begin{block}{Solución}
+\begin{lstlisting}
+loop = asyncio.new_event_loop()   # crear loop nuevo
+asyncio.set_event_loop(loop)      # asignarlo al hilo actual
+loop.run_until_complete(main())   # ejecutar el broker ahi
+\end{lstlisting}
+\end{block}
+\begin{itemize}
+  \item \texttt{threading.Event()}: mecanismo de sincronización -- el hilo principal espera hasta que el broker confirme que inició.
+\end{itemize}
+\end{frame>
+
+\begin{frame}[fragile]{dashboard.py -- Tabs en Streamlit}
+\begin{lstlisting}
+tab1, tab2 = st.tabs(["Control de Juntas", "Control PID"])
+
+with tab1:                   # contenido del tab 1
+    st.subheader("Mover juntas directamente")
+    # sliders + boton Enviar
+    ...
+
+with tab2:                   # contenido del tab 2
+    st.subheader("Control PID por junta")
+    # selectbox junta + Kp/Ki/Kd + boton Enviar PID
+    ...
+\end{lstlisting}
+\begin{itemize}
+  \item \texttt{st.tabs()} divide el dashboard en pestañas sin recargar la página.
+  \item Cada tab es un bloque \texttt{with} -- todo lo que va dentro se muestra en esa pestaña.
+  \item El estado de los widgets se mantiene al cambiar de tab gracias a Streamlit.
+\end{itemize}
+\end{frame>
+
+\begin{frame}{Orden de ejecución}
+\begin{enumerate}
+  \item \textbf{Solo dos comandos}:
+\end{enumerate}
+\vspace{0.5em}
+\texttt{streamlit run .../09\_broker\_embebido/dashboard.py}
+
+\vspace{0.5em}
+Y en Fusion 360 $\to$ Scripts $\to$ \texttt{09\_fusion\_bridge}
+
+\vspace{0.5em}
+\begin{alertblock}{Ventaja vs. ejemplos anteriores}
+  No necesitas correr \texttt{basic\_dashboard.py} como broker externo. El broker ya está dentro del dashboard.
+\end{alertblock}
+\end{frame>
+
+\begin{frame}{Comparación de arquitecturas de la clase}
+\begin{center}
+\begin{tabular}{lll}
+\hline
+\textbf{Ejemplo} & \textbf{Broker} & \textbf{Complejidad} \\
+\hline
+03 -- MQTT intro & Externo & Baja \\
+04 -- MQTT Fusion & Externo & Media \\
+06 -- Dashboard Fusion & Externo & Media \\
+08 -- PID Fusion & Externo & Alta \\
+09 -- Broker embebido & \textbf{Embebido} & Alta (autosuficiente) \\
+\hline
+\end{tabular}
+\end{center}
+\vspace{0.5em}
+\begin{block}{Proyectos finales}
+  FusionMqttBridge, RobotArmControl1 y mqtt\_web\_control usan este mismo patrón con más funcionalidades.
+\end{block}
+\end{frame>
+
+\begin{frame}{Resumen de la sesión}
+\begin{itemize}
+  \item El patrón \textbf{Singleton} garantiza que el broker se crea una sola vez.
+  \item \texttt{amqtt} necesita su propio \texttt{asyncio} event loop en un hilo separado.
+  \item \texttt{threading.Event()} sincroniza el inicio del broker con la UI.
+  \item \texttt{st.tabs()} organiza múltiples funciones en un mismo dashboard.
+  \item Un sistema autosuficiente solo necesita \textbf{dos comandos}: dashboard + script Fusion.
+\end{itemize}
+\end{frame>
+
+\begin{frame}
+\centering
+\Huge Preguntas
+\end{frame>
+
+\end{document}

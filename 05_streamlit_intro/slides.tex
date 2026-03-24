@@ -1,0 +1,206 @@
+\documentclass[aspectratio=169]{beamer}
+\usetheme{Madrid}
+\usecolortheme{crane}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[spanish]{babel}
+\usepackage{amsmath}
+\usepackage{listings}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+
+\lstset{
+  language=Python,
+  basicstyle=\ttfamily\footnotesize,
+  keywordstyle=\color{blue}\bfseries,
+  commentstyle=\color{gray},
+  stringstyle=\color{orange!80!black},
+  showstringspaces=false,
+  frame=single,
+  breaklines=true,
+  numbers=left,
+  numberstyle=\tiny\color{gray},
+}
+
+\title{Ejemplo 05 -- Introducción a Streamlit}
+\subtitle{Crear interfaces web en Python puro}
+\author{Clase -- Hora 5}
+\date{\today}
+
+\begin{document}
+
+\begin{frame}
+  \titlepage
+\end{frame}
+
+\begin{frame}{Objetivos de la sesión}
+\begin{itemize}
+  \item Entender cómo funciona Streamlit.
+  \item Crear sliders, botones y métricas en Python.
+  \item Comprender el modelo de ejecución reactivo.
+  \item Ver el JSON que se enviaría por MQTT (sin enviarlo aún).
+\end{itemize}
+\end{frame}
+
+\begin{frame}{¿Qué es Streamlit?}
+\begin{block}{Definición}
+  Streamlit es una librería Python que convierte un script en una \textbf{aplicación web interactiva} sin necesidad de HTML, CSS ni JavaScript.
+\end{block}
+\vspace{0.5em}
+\begin{itemize}
+  \item Ideal para dashboards de ingeniería, ciencia de datos y control.
+  \item Cada vez que el usuario interactúa, el script se \textbf{re-ejecuta de arriba a abajo}.
+  \item Los widgets (sliders, botones) devuelven valores Python directamente.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Modelo de ejecución de Streamlit}
+\centering
+\begin{tikzpicture}[node distance=1.5cm, >=Latex]
+  \node[draw, rounded corners, fill=yellow!20, minimum width=3.5cm] (user) {Usuario mueve slider};
+  \node[draw, rounded corners, fill=orange!20, minimum width=3.5cm, right=3cm of user] (exec) {Script se re-ejecuta};
+  \node[draw, rounded corners, fill=green!20, minimum width=3.5cm, right=3cm of exec] (render) {Página se actualiza};
+
+  \draw[->] (user) -- (exec);
+  \draw[->] (exec) -- (render);
+  \draw[->, bend right=40] (render) to node[below]{\small nueva interacción} (user);
+\end{tikzpicture}
+\vspace{0.5em}
+\begin{alertblock}{Consecuencia importante}
+  Cada re-ejecución crea variables nuevas. Para guardar estado entre ejecuciones se usa \texttt{st.session\_state}.
+\end{alertblock}
+\end{frame}
+
+\begin{frame}[fragile]{dashboard.py -- Configuración y título}
+\begin{lstlisting}
+import streamlit as st
+import math
+
+st.set_page_config(          # configurar la pagina
+    page_title="Ejemplo 05", # titulo en la pestana del navegador
+    layout="centered"        # centrado o "wide"
+)
+st.title("Control de Juntas (sin MQTT)")
+st.caption("Mueve los sliders y observa los valores en tiempo real.")
+\end{lstlisting}
+\begin{itemize}
+  \item \texttt{set\_page\_config()}: debe ser la \textbf{primera} llamada a Streamlit.
+  \item \texttt{st.title()}: texto grande, encabezado principal.
+  \item \texttt{st.caption()}: texto pequeño, subtítulo o nota.
+\end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{dashboard.py -- Sliders}
+\begin{lstlisting}
+st.subheader("Posicion de juntas")
+
+# st.slider(label, min, max, default, step)
+base   = st.slider("JointBase",   -180, 180,  0, step=1,
+                   help="Rotacion base en grados")
+hombro = st.slider("JointHombro",  -90,  90,  0, step=1,
+                   help="Rotacion hombro en grados")
+codo   = st.slider("JointCodo",   -135, 135,  0, step=1,
+                   help="Rotacion codo en grados")
+\end{lstlisting}
+\begin{itemize}
+  \item \texttt{st.slider()} devuelve el valor actual del slider como entero o float.
+  \item El valor inicial (\texttt{0}) se muestra al cargar la página.
+  \item \texttt{help}: texto de ayuda al pasar el mouse sobre el slider.
+  \item Cada vez que se mueve un slider, \textbf{todo el script se re-ejecuta}.
+\end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{dashboard.py -- Métricas y columnas}
+\begin{lstlisting}
+st.divider()  # linea separadora
+st.subheader("Valores calculados")
+
+col1, col2, col3 = st.columns(3)  # 3 columnas iguales
+
+col1.metric("Base (rad)",   f"{math.radians(base):.3f}")
+col2.metric("Hombro (rad)", f"{math.radians(hombro):.3f}")
+col3.metric("Codo (rad)",   f"{math.radians(codo):.3f}")
+\end{lstlisting}
+\begin{itemize}
+  \item \texttt{st.columns(n)}: divide el ancho en \texttt{n} columnas.
+  \item \texttt{st.metric()}: muestra un valor grande con etiqueta -- ideal para datos de estado.
+  \item \texttt{math.radians()}: convierte grados a radianes en tiempo real.
+\end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{dashboard.py -- Mostrar JSON}
+\begin{lstlisting}
+st.subheader("JSON que se enviaria por MQTT")
+import json
+
+payload = {
+    "type": "joint_command",
+    "body": {
+        "joints": {
+            "JointBase":   round(math.radians(base),   4),
+            "JointHombro": round(math.radians(hombro), 4),
+            "JointCodo":   round(math.radians(codo),   4),
+        }
+    }
+}
+st.json(payload)  # muestra JSON con colores en la UI
+\end{lstlisting}
+\begin{itemize}
+  \item \texttt{st.json()}: muestra un diccionario Python como JSON coloreado.
+  \item Este es exactamente el formato que usaremos en los próximos ejemplos para controlar Fusion.
+  \item \texttt{round(..., 4)}: limitar decimales para legibilidad.
+\end{itemize}
+\end{frame>
+
+\begin{frame}{Componentes Streamlit más usados}
+\begin{center}
+\begin{tabular}{ll}
+\hline
+\textbf{Componente} & \textbf{Uso} \\
+\hline
+\texttt{st.slider()} & Valores numéricos con rango \\
+\texttt{st.button()} & Acciones (enviar, resetear) \\
+\texttt{st.number\_input()} & Entrada numérica precisa \\
+\texttt{st.selectbox()} & Lista desplegable \\
+\texttt{st.checkbox()} & Activar/desactivar \\
+\texttt{st.metric()} & Mostrar valor de estado \\
+\texttt{st.success/error/warning()} & Alertas de color \\
+\texttt{st.json()} & Mostrar JSON coloreado \\
+\hline
+\end{tabular}
+\end{center}
+\end{frame}
+
+\begin{frame}{Cómo correr el ejemplo}
+\begin{enumerate}
+  \item Abrir una terminal en la carpeta del ejemplo.
+  \item Ejecutar:
+\end{enumerate}
+\vspace{0.5em}
+\texttt{streamlit run dashboard.py}
+\vspace{0.5em}
+\begin{itemize}
+  \item Se abre automáticamente en \texttt{http://localhost:8501}
+  \item \textbf{No requiere} broker ni Fusion 360.
+  \item Cambiar un slider y observar cómo cambian los radianes y el JSON en tiempo real.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Resumen de la sesión}
+\begin{itemize}
+  \item Streamlit re-ejecuta el script completo en cada interacción.
+  \item Los widgets retornan valores Python directamente.
+  \item \texttt{st.columns()} organiza el layout horizontalmente.
+  \item El JSON que se muestra es exactamente el que enviaremos por MQTT en la próxima sesión.
+\end{itemize}
+\begin{block}{Próxima sesión}
+  Conectar este dashboard a MQTT y a Fusion 360 para mover las juntas desde el navegador.
+\end{block}
+\end{frame}
+
+\begin{frame}
+\centering
+\Huge Preguntas
+\end{frame}
+
+\end{document}

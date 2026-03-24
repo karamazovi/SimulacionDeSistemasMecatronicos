@@ -1,0 +1,208 @@
+\documentclass[aspectratio=169]{beamer}
+\usetheme{Madrid}
+\usecolortheme{dolphin}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[spanish]{babel}
+\usepackage{amsmath}
+\usepackage{listings}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+
+\lstset{
+  language=Python,
+  basicstyle=\ttfamily\footnotesize,
+  keywordstyle=\color{blue}\bfseries,
+  commentstyle=\color{gray},
+  stringstyle=\color{orange!80!black},
+  showstringspaces=false,
+  frame=single,
+  breaklines=true,
+  numbers=left,
+  numberstyle=\tiny\color{gray},
+}
+
+\title{Ejemplo 06 -- Dashboard + MQTT + Fusion 360}
+\subtitle{Sistema completo de control desde el navegador}
+\author{Clase -- Hora 6}
+\date{\today}
+
+\begin{document}
+
+\begin{frame}
+  \titlepage
+\end{frame}
+
+\begin{frame}{Objetivos de la sesión}
+\begin{itemize}
+  \item Integrar Streamlit, MQTT y Fusion 360 en un solo flujo.
+  \item Entender el patrón \texttt{@st.cache\_resource} para conexiones persistentes.
+  \item Mover las 3 juntas desde el navegador en tiempo real.
+  \item Enviar comando STOP por MQTT.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Pipeline completo del sistema}
+\centering
+\begin{tikzpicture}[node distance=1.6cm, >=Latex]
+  \node[draw, rounded corners, fill=blue!10, minimum width=2.8cm] (nav) {Navegador\\Streamlit};
+  \node[draw, rounded corners, fill=orange!15, minimum width=2.8cm, right=2.5cm of nav] (broker) {Broker MQTT};
+  \node[draw, rounded corners, fill=teal!15, minimum width=2.8cm, right=2.5cm of broker] (hilo) {Hilo MQTT\\Fusion};
+  \node[draw, rounded corners, fill=green!15, minimum width=2.8cm, right=2.5cm of hilo] (junta) {JointBase\\JointHombro\\JointCodo};
+
+  \draw[->] (nav) -- node[above]{\small JSON} (broker);
+  \draw[->] (broker) -- node[above]{\small on\_message} (hilo);
+  \draw[->] (hilo) -- node[above]{\small radians} (junta);
+\end{tikzpicture}
+\vspace{0.5em}
+\begin{itemize}
+  \item El dashboard \textbf{no habla directamente con Fusion} -- todo pasa por MQTT.
+  \item Esto permite controlar Fusion desde cualquier computador de la red.
+\end{itemize}
+\end{frame}
+
+\begin{frame}[fragile]{dashboard.py -- \texttt{@st.cache\_resource}}
+\begin{lstlisting}
+@st.cache_resource          # ejecutar UNA SOLA VEZ aunque el script se re-ejecute
+def obtener_cliente():
+    estado = {"conectado": False, "error": None}
+
+    def al_conectar(c, u, f, rc, p=None):
+        estado["conectado"] = rc == 0   # True si rc=0
+
+    def al_desconectar(c, u, rc, p=None):
+        estado["conectado"] = False
+
+    c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2,
+                    client_id=f"ej06-{os.getpid()}")
+    c.on_connect    = al_conectar
+    c.on_disconnect = al_desconectar
+    ...
+    return c, estado
+\end{lstlisting}
+\begin{itemize}
+  \item \texttt{@st.cache\_resource}: garantiza que la conexión MQTT \textbf{no se recrea} en cada re-ejecución.
+  \item Sin esto, cada interacción crearía un cliente nuevo y la conexión anterior quedaría huérfana.
+\end{itemize}
+\end{frame>
+
+\begin{frame}[fragile]{dashboard.py -- Conectar en hilo separado}
+\begin{lstlisting}
+    def conectar():
+        try:
+            c.connect(BROKER, PUERTO)   # conectar al broker
+            c.loop_start()             # hilo de red en background
+        except Exception as e:
+            estado["error"] = str(e)
+
+    # Conectar sin bloquear Streamlit
+    threading.Thread(target=conectar, daemon=True).start()
+    return c, estado
+\end{lstlisting}
+\begin{itemize}
+  \item La conexión corre en un \textbf{hilo daemon} para no bloquear la carga de la página.
+  \item \texttt{loop\_start()}: inicia el hilo de red de paho-mqtt.
+  \item Si falla, el error se guarda en \texttt{estado["error"]} y se muestra en la UI.
+\end{itemize}
+\end{frame>
+
+\begin{frame}[fragile]{dashboard.py -- Sliders y botón Enviar}
+\begin{lstlisting}
+valores = {}
+with col_sliders:
+    for nombre, lim in LIMITES.items():
+        valores[nombre] = st.slider(nombre,
+            float(lim["min"]), float(lim["max"]),
+            float(lim["default"]), step=1.0)
+
+with col_botones:
+    if st.button("Enviar", type="primary"):
+        if not estado["conectado"]:
+            st.error("Sin conexion MQTT")
+        else:
+            payload = json.dumps({
+                "type": "joint_command",
+                "body": {"joints": {k: math.radians(v)
+                                    for k, v in valores.items()}}
+            })
+            cliente.publish(TOPIC, payload) # publicar en MQTT
+            st.success("Enviado")
+\end{lstlisting}
+\end{frame>
+
+\begin{frame}[fragile]{06\_fusion\_bridge.py -- CustomEvent}
+\begin{lstlisting}
+class Manejador(adsk.core.CustomEventHandler):
+    def notify(self, args):
+        try:
+            # Leer datos del evento
+            datos = json.loads(
+                adsk.core.CustomEventArgs.cast(args).additionalInfo
+            )
+            design = _app.activeProduct
+            # Mover cada junta
+            for nombre, rad in datos.get("joints", {}).items():
+                for j in design.rootComponent.joints:
+                    if j.name == nombre:
+                        j.jointMotion.rotationValue = rad
+            _app.activeViewport.refresh()
+        except Exception:
+            print(traceback.format_exc())
+\end{lstlisting}
+\begin{itemize}
+  \item \texttt{CustomEventHandler}: clase de Fusion para recibir eventos desde otros hilos.
+  \item \texttt{additionalInfo}: string JSON que se pasa al evento -- aquí van las juntas.
+\end{itemize}
+\end{frame>
+
+\begin{frame}[fragile]{06\_fusion\_bridge.py -- Disparar evento}
+\begin{lstlisting}
+def al_recibir(client, userdata, msg):
+    payload = json.loads(msg.payload.decode())
+    tipo  = payload.get("type", "")
+    body  = payload.get("body", {})
+
+    if tipo == "joint_command":
+        # Disparar evento en el hilo principal de Fusion
+        _app.fireCustomEvent(
+            EVENT_ID,
+            json.dumps(body.get("joints", {}))  # pasar joints como JSON
+        )
+\end{lstlisting}
+\begin{itemize}
+  \item \texttt{fireCustomEvent()}: envía datos al hilo principal de Fusion de forma \textbf{segura}.
+  \item El hilo MQTT \textbf{no puede} tocar la API de Fusion directamente -- solo puede disparar eventos.
+  \item \texttt{EVENT\_ID}: string único que identifica nuestro tipo de evento.
+\end{itemize}
+\end{frame>
+
+\begin{frame}{Orden de ejecución}
+\begin{enumerate}
+  \item Abrir Fusion 360 con el modelo del brazo.
+  \item Iniciar el broker:\\
+        \texttt{streamlit run .../FusionMqttBridge/basic\_dashboard.py}
+  \item Correr \texttt{06\_fusion\_bridge} desde Scripts en Fusion.
+  \item Abrir el dashboard en otra terminal:\\
+        \texttt{streamlit run .../06\_dashboard\_fusion/dashboard.py}
+  \item Mover sliders $\to$ presionar \textbf{Enviar} $\to$ juntas se mueven.
+\end{enumerate}
+\end{frame>
+
+\begin{frame}{Resumen de la sesión}
+\begin{itemize}
+  \item \texttt{@st.cache\_resource} evita recrear la conexión MQTT en cada re-ejecución.
+  \item El dashboard convierte grados a radianes antes de publicar.
+  \item Fusion recibe el JSON por \texttt{CustomEvent} en su hilo principal.
+  \item Separar dashboard y script de Fusion permite controlar el robot desde cualquier PC.
+\end{itemize}
+\begin{block}{Próxima sesión}
+  Implementar un controlador PID en Python puro para entender la matemática antes de integrarlo en Fusion.
+\end{block}
+\end{frame>
+
+\begin{frame}
+\centering
+\Huge Preguntas
+\end{frame>
+
+\end{document}
