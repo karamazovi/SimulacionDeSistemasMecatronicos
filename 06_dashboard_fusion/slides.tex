@@ -84,7 +84,7 @@ def obtener_cliente():
   \item \texttt{@st.cache\_resource}: garantiza que la conexión MQTT \textbf{no se recrea} en cada re-ejecución.
   \item Sin esto, cada interacción crearía un cliente nuevo y la conexión anterior quedaría huérfana.
 \end{itemize}
-\end{frame>
+\end{frame}
 
 \begin{frame}[fragile]{dashboard.py -- Conectar en hilo separado}
 \begin{lstlisting}
@@ -104,7 +104,7 @@ def obtener_cliente():
   \item \texttt{loop\_start()}: inicia el hilo de red de paho-mqtt.
   \item Si falla, el error se guarda en \texttt{estado["error"]} y se muestra en la UI.
 \end{itemize}
-\end{frame>
+\end{frame}
 
 \begin{frame}[fragile]{dashboard.py -- Sliders y botón Enviar}
 \begin{lstlisting}
@@ -128,7 +128,7 @@ with col_botones:
             cliente.publish(TOPIC, payload) # publicar en MQTT
             st.success("Enviado")
 \end{lstlisting}
-\end{frame>
+\end{frame}
 
 \begin{frame}[fragile]{06\_fusion\_bridge.py -- CustomEvent}
 \begin{lstlisting}
@@ -153,7 +153,7 @@ class Manejador(adsk.core.CustomEventHandler):
   \item \texttt{CustomEventHandler}: clase de Fusion para recibir eventos desde otros hilos.
   \item \texttt{additionalInfo}: string JSON que se pasa al evento -- aquí van las juntas.
 \end{itemize}
-\end{frame>
+\end{frame}
 
 \begin{frame}[fragile]{06\_fusion\_bridge.py -- Disparar evento}
 \begin{lstlisting}
@@ -174,7 +174,7 @@ def al_recibir(client, userdata, msg):
   \item El hilo MQTT \textbf{no puede} tocar la API de Fusion directamente -- solo puede disparar eventos.
   \item \texttt{EVENT\_ID}: string único que identifica nuestro tipo de evento.
 \end{itemize}
-\end{frame>
+\end{frame}
 
 \begin{frame}{Orden de ejecución}
 \begin{enumerate}
@@ -186,7 +186,7 @@ def al_recibir(client, userdata, msg):
         \texttt{streamlit run .../06\_dashboard\_fusion/dashboard.py}
   \item Mover sliders $\to$ presionar \textbf{Enviar} $\to$ juntas se mueven.
 \end{enumerate}
-\end{frame>
+\end{frame}
 
 \begin{frame}{Resumen de la sesión}
 \begin{itemize}
@@ -198,11 +198,11 @@ def al_recibir(client, userdata, msg):
 \begin{block}{Próxima sesión}
   Implementar un controlador PID en Python puro para entender la matemática antes de integrarlo en Fusion.
 \end{block}
-\end{frame>
+\end{frame}
 
 \begin{frame}
 \centering
 \Huge Preguntas
-\end{frame>
+\end{frame}
 
 \end{document}

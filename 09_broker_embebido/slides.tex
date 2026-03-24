@@ -122,7 +122,7 @@ def iniciar(self):
     listo.wait(timeout=5)      # esperar maximo 5 segundos
     return self._corriendo
 \end{lstlisting}
-\end{frame>
+\end{frame}
 
 \begin{frame}[fragile]{¿Por qué asyncio en un hilo separado?}
 \begin{itemize}
@@ -141,7 +141,7 @@ loop.run_until_complete(main())   # ejecutar el broker ahi
 \begin{itemize}
   \item \texttt{threading.Event()}: mecanismo de sincronización -- el hilo principal espera hasta que el broker confirme que inició.
 \end{itemize}
-\end{frame>
+\end{frame}
 
 \begin{frame}[fragile]{dashboard.py -- Tabs en Streamlit}
 \begin{lstlisting}
@@ -162,7 +162,7 @@ with tab2:                   # contenido del tab 2
   \item Cada tab es un bloque \texttt{with} -- todo lo que va dentro se muestra en esa pestaña.
   \item El estado de los widgets se mantiene al cambiar de tab gracias a Streamlit.
 \end{itemize}
-\end{frame>
+\end{frame}
 
 \begin{frame}{Orden de ejecución}
 \begin{enumerate}
@@ -178,7 +178,7 @@ Y en Fusion 360 $\to$ Scripts $\to$ \texttt{09\_fusion\_bridge}
 \begin{alertblock}{Ventaja vs. ejemplos anteriores}
   No necesitas correr \texttt{basic\_dashboard.py} como broker externo. El broker ya está dentro del dashboard.
 \end{alertblock}
-\end{frame>
+\end{frame}
 
 \begin{frame}{Comparación de arquitecturas de la clase}
 \begin{center}
@@ -198,7 +198,7 @@ Y en Fusion 360 $\to$ Scripts $\to$ \texttt{09\_fusion\_bridge}
 \begin{block}{Proyectos finales}
   FusionMqttBridge, RobotArmControl1 y mqtt\_web\_control usan este mismo patrón con más funcionalidades.
 \end{block}
-\end{frame>
+\end{frame}
 
 \begin{frame}{Resumen de la sesión}
 \begin{itemize}
@@ -208,11 +208,11 @@ Y en Fusion 360 $\to$ Scripts $\to$ \texttt{09\_fusion\_bridge}
   \item \texttt{st.tabs()} organiza múltiples funciones en un mismo dashboard.
   \item Un sistema autosuficiente solo necesita \textbf{dos comandos}: dashboard + script Fusion.
 \end{itemize}
-\end{frame>
+\end{frame}
 
 \begin{frame}
 \centering
 \Huge Preguntas
-\end{frame>
+\end{frame}
 
 \end{document}
